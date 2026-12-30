@@ -25,9 +25,9 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Fetch rotating batch
         env:
-          MAX_SYMBOLS_PER_RUN: "100"
-          SCAN_ALL_BATCHES: "true"
-          REQUEST_DELAY: "1.5"
+          MAX_SYMBOLS_PER_RUN: "90"
+          SCAN_ALL_BATCHES: "false"
+          REQUEST_DELAY: "2.5"
         run: python scripts/scan.py
       - name: Commit generated data
         run: |
