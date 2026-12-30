@@ -187,9 +187,12 @@ def analyze(a):
     ema_distance = None if not e20[-1] or not e50[-1] else (e20[-1]-e50[-1])/e50[-1]*100
     golden = len(c) >= 51 and e20[-2] is not None and e50[-2] is not None and e20[-1] > e50[-1] and e20[-2] <= e50[-2]
     golden_recent = False
+    golden_date = None
     for i in range(max(1,len(c)-20),len(c)):
         if e20[i] is not None and e50[i] is not None and e20[i-1] is not None and e50[i-1] is not None:
-            if e20[i] > e50[i] and e20[i-1] <= e50[i-1]: golden_recent = True
+            if e20[i] > e50[i] and e20[i-1] <= e50[i-1]:
+                golden_recent = True
+                golden_date = a[i]["date"]
     breakout = last["close"] > resistance
     breakdown = last["close"] < support
     false_breakout = any(
@@ -256,7 +259,7 @@ def analyze(a):
         "support_20d":support,"resistance_20d":resistance,"near_support":near_support,
         "demand_zone":{"low":demand_low,"high":demand_high},"supply_zone":{"low":supply_low,"high":supply_high},
         "volume_profile_poc_60d":poc,"ema20_ema50_distance_pct":ema_distance,
-        "golden_cross_today":golden,"golden_cross_within_20d":golden_recent,
+        "golden_cross_today":golden,"golden_cross_within_20d":golden_recent,"golden_cross_date":golden_date,
         "range_20d":{"low":min(x["low"] for x in a[-20:]),"high":max(x["high"] for x in a[-20:])},
         "breakout_20d":breakout,"breakdown_20d":breakdown,"false_breakout_recent":false_breakout,
         "vsa":{"no_demand":no_demand,"stopping_volume":stopping_volume,"buying_climax":buying_climax,
