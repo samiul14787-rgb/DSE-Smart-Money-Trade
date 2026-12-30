@@ -26,6 +26,7 @@ jobs:
       - name: Fetch rotating batch
         env:
           MAX_SYMBOLS_PER_RUN: "100"
+          SCAN_ALL_BATCHES: "true"
           REQUEST_DELAY: "1.5"
         run: python scripts/scan.py
       - name: Commit generated data
