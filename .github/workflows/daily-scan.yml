@@ -1,17 +1,22 @@
-name: DSE Daily Rotating Scan
+name: DSE Daily Rotating Scan and Publish
 on:
   schedule:
     - cron: "30 11 * * 1-5"
   workflow_dispatch:
 permissions:
   contents: write
+  pages: write
+  id-token: write
 concurrency:
   group: dse-daily-scan
   cancel-in-progress: false
 jobs:
-  scan:
+  scan-and-publish:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,3 +35,14 @@ jobs:
           git add public/data/scan.json public/data/rotation.json
           git diff --cached --quiet || git commit -m "Update DSE scan data"
           git push
+      - name: Prepare Pages artifact
+        run: |
+          mkdir -p public
+          cp index.html public/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Deploy updated scan and dashboard
+        id: deployment
+        uses: actions/deploy-pages@v4
