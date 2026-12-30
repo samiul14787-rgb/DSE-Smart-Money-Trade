@@ -7,6 +7,7 @@ BASE = "https://stockchartbd.com/api/v1.php"
 OUT = Path("public/data")
 OUT.mkdir(parents=True, exist_ok=True)
 MAX = int(os.getenv("MAX_SYMBOLS_PER_RUN", "100"))
+SCAN_ALL_BATCHES = os.getenv("SCAN_ALL_BATCHES", "true").lower() == "true"
 DELAY = float(os.getenv("REQUEST_DELAY", "1.5"))
 S = requests.Session()
 S.headers["User-Agent"] = "DSE-Smart-Money-Trade-Hub/2.0"
@@ -195,6 +196,27 @@ def analyze(a):
                 golden_date = a[i]["date"]
     breakout = last["close"] > resistance
     breakdown = last["close"] < support
+    prev_close = a[-2]["close"]
+    change_pct = (last["close"]-prev_close)/prev_close*100 if prev_close else None
+    sma20, sma50 = e20[-1], e50[-1]
+    macd_cross = False
+    if len(c) > 2:
+        old_hist = macd_hist(c[:-1])
+        macd_cross = mh is not None and old_hist is not None and mh > 0 and old_hist <= 0
+    upper_bb = None
+    if len(c) >= 20:
+        mean20 = sum(c[-20:])/20
+        sd20 = (sum((z-mean20)**2 for z in c[-20:])/20)**0.5
+        upper_bb = mean20 + 2*sd20
+    volume_spike = bool(rv is not None and rv >= 1.5)
+    events = []
+    if golden_recent: events.append("Golden Cross")
+    if macd_cross: events.append("MACD Bull Cross")
+    if volume_spike: events.append("Volume Spike")
+    if upper_bb is not None and last["close"] > upper_bb: events.append("Above Upper BB")
+    trend_strong = bool(e20[-1] and e50[-1] and e200[-1] and last["close"] > e20[-1] > e50[-1] > e200[-1])
+    screener_signal = "STRONG BULLISH" if trend_strong and mh is not None and mh > 0 else "BULLISH" if e20[-1] and e50[-1] and last["close"] > e20[-1] > e50[-1] else "BEARISH" if e20[-1] and e50[-1] and last["close"] < e20[-1] < e50[-1] else "NEUTRAL"
+    screener_score = (2 if trend_strong else 0) + (1 if mh is not None and mh > 0 else 0) + (1 if rv is not None and rv >= 1.5 else 0) + (1 if rd is not None and rd >= 55 else 0)
     false_breakout = any(
         a[i]["high"] > max(x["high"] for x in a[max(0,i-20):i])
         and a[i]["close"] < max(x["high"] for x in a[max(0,i-20):i])
@@ -251,7 +273,7 @@ def analyze(a):
     signal = "CONFIRMED BUY" if all(checks) else "WATCH" if early else "AVOID"
     return {
         "signal":signal,"score":score,"score_definition":"14-rule technical pass percentage; not probability",
-        "close":last["close"],"rsi":rd,"weekly_rsi":rw,"mfi":md,"weekly_mfi":mw,
+        "close":last["close"],"change_pct":change_pct,"screener_signal":screener_signal,"screener_score":screener_score,"sector":None,"events":events,"upper_bb":upper_bb,"macd_bull_cross":macd_cross,"volume_spike":volume_spike,"sma20":sma20,"sma50":sma50,"rsi":rd,"weekly_rsi":rw,"mfi":md,"weekly_mfi":mw,
         "ema20":e20[-1],"ema50":e50[-1],"ema200":e200[-1],"weekly_ema20":we20[-1],
         "weekly_ema50":we50[-1],"macd_hist":mh,"weekly_macd_hist":wmh,"rvol":rv,
         "obv":obv[-1],"obv_rising":obv_rising,"cmf":cmf,"adl":adl[-1],
@@ -273,35 +295,48 @@ def main():
     p = get({"endpoint":"companies"})
     companies = p if isinstance(p,list) else next(
         (p.get(k) for k in ("companies","data","results") if isinstance(p.get(k),list)), [])
+    meta = {}
     symbols = []
     for x in companies:
         s = str(pick(x,"symbol","trading_code","code") or "").strip()
-        if s and s not in symbols: symbols.append(s)
+        if s and s not in symbols:
+            symbols.append(s)
+            meta[s] = {"sector": pick(x,"sector","sector_name","industry","category")}
     if not symbols: raise RuntimeError("No symbols in companies response")
     statefile = OUT/"rotation.json"
     state = json.loads(statefile.read_text()) if statefile.exists() else {"offset":0}
     off = int(state.get("offset",0)) % len(symbols)
-    batch = [symbols[(off+i)%len(symbols)] for i in range(min(MAX,len(symbols)))]
-    result, errors = [], []
-    for i,s in enumerate(batch):
-        try:
-            h = get({"endpoint":"history","symbol":s,"limit":1000})
-            a = rows(h)
-            if a: result.append({"symbol":s,**analyze(a)})
-            else: errors.append({"symbol":s,"error":"No valid OHLCV"})
-        except Exception as e:
-            errors.append({"symbol":s,"error":str(e)[:160]})
-        if i+1 < len(batch): time.sleep(DELAY)
-    nxt = (off+len(batch)) % len(symbols)
-    statefile.write_text(json.dumps({"offset":nxt,"universe":len(symbols)},indent=2))
+    total_batches = (len(symbols)+MAX-1)//MAX if SCAN_ALL_BATCHES else 1
+    requested, result, errors, seen = [], [], [], set()
+    for batch_no in range(total_batches):
+        batch_start = (off + batch_no*MAX) % len(symbols)
+        batch = [symbols[(batch_start+i)%len(symbols)] for i in range(min(MAX,len(symbols)-batch_no*MAX))]
+        print(f"Starting batch {batch_no+1}/{total_batches}: {len(batch)} symbols")
+        for i,s in enumerate(batch):
+            if s in seen: continue
+            seen.add(s)
+            requested.append(s)
+            try:
+                h = get({"endpoint":"history","symbol":s,"limit":1000})
+                a = rows(h)
+                if a:
+                    item = {"symbol":s,**analyze(a)}
+                    item["sector"] = meta.get(s,{}).get("sector")
+                    result.append(item)
+                else: errors.append({"symbol":s,"error":"No valid OHLCV"})
+            except Exception as e: errors.append({"symbol":s,"error":str(e)[:160]})
+            if i+1 < len(batch): time.sleep(DELAY)
+    nxt = (off+len(requested)) % len(symbols)
+    statefile.write_text(json.dumps({"offset":nxt,"universe":len(symbols),"last_full_scan_at":datetime.now(timezone.utc).isoformat()},indent=2))
     data = {
         "source":"StockChartBD public API","generated_at":datetime.now(timezone.utc).isoformat(),
-        "universe_count":len(symbols),"requested_this_run":len(batch),
+        "universe_count":len(symbols),"requested_this_run":len(requested),
+        "batches_completed":total_batches,"batch_size":MAX,
         "valid_history_count":len(result),"coverage_percent":round(100*len(result)/len(symbols),1),
         "errors":errors,"results":sorted(result,key=lambda x:x.get("score") if x.get("score") is not None else -1,reverse=True),
         "data_limitations":{
             "dsex_regime":"UNAVAILABLE: separate verified DSEX index history feed not configured",
-            "sector_ranking":"UNAVAILABLE: verified sector membership and sector OHLCV mapping not configured",
+            "sector_ranking":"UNAVAILABLE: verified sector membership and sector OHLCV mapping not configured; sector shown only when returned by companies API",
             "holding_disclosure":"UNAVAILABLE: sponsor/director/institutional/foreign holding disclosure feed not configured",
             "company_news":"UNAVAILABLE: verified company news feed not configured",
             "smart_money_footprint":"OHLCV proxy only; actual order-book/footprint data is not supplied by this feed",
