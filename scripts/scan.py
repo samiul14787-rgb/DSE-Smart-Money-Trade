@@ -2,18 +2,27 @@ import json, os, time
 from datetime import datetime, timezone, date, timedelta
 from pathlib import Path
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 BASE = "https://stockchartbd.com/api/v1.php"
 OUT = Path("public/data")
 OUT.mkdir(parents=True, exist_ok=True)
-MAX = int(os.getenv("MAX_SYMBOLS_PER_RUN", "100"))
-SCAN_ALL_BATCHES = os.getenv("SCAN_ALL_BATCHES", "true").lower() == "true"
-DELAY = float(os.getenv("REQUEST_DELAY", "1.5"))
+MAX = int(os.getenv("MAX_SYMBOLS_PER_RUN", "90"))
+SCAN_ALL_BATCHES = os.getenv("SCAN_ALL_BATCHES", "false").lower() == "true"
+DELAY = float(os.getenv("REQUEST_DELAY", "2.5"))
 S = requests.Session()
-S.headers["User-Agent"] = "DSE-Smart-Money-Trade-Hub/2.0"
+S.headers["User-Agent"] = "DSE-Smart-Money-Trade-Hub/2.1 (+https://github.com/samiul14787-rgb/DSE-Smart-Money-Trade)"
+retry = Retry(total=4, connect=3, read=3, status=4, backoff_factor=3,
+              status_forcelist=(429, 500, 502, 503, 504),
+              allowed_methods=frozenset(["GET"]),
+              respect_retry_after_header=True)
+adapter = HTTPAdapter(max_retries=retry)
+S.mount("https://", adapter)
+S.mount("http://", adapter)
 
 def get(params):
-    r = S.get(BASE, params=params, timeout=25)
+    r = S.get(BASE, params=params, timeout=35)
     r.raise_for_status()
     return r.json()
 
@@ -309,7 +318,11 @@ def main():
     state = json.loads(statefile.read_text()) if statefile.exists() else {"offset":0}
     off = int(state.get("offset",0)) % len(symbols)
     total_batches = (len(symbols)+MAX-1)//MAX if SCAN_ALL_BATCHES else 1
-    requested, result, errors, seen = [], [], [], set()
+    scanfile = OUT/"scan.json"
+    previous = json.loads(scanfile.read_text()) if scanfile.exists() else {}
+    cached = {x.get("symbol"): x for x in previous.get("results", [])
+              if isinstance(x, dict) and x.get("symbol")}
+    requested, fresh_result, errors, seen = [], [], [], set()
     for batch_no in range(total_batches):
         batch_start = (off + batch_no*MAX) % len(symbols)
         batch = [symbols[(batch_start+i)%len(symbols)] for i in range(min(MAX,len(symbols)-batch_no*MAX))]
@@ -324,17 +337,29 @@ def main():
                 if a:
                     item = {"symbol":s,**analyze(a)}
                     item["sector"] = meta.get(s,{}).get("sector")
-                    result.append(item)
+                    item["fetched_at"] = datetime.now(timezone.utc).isoformat()
+                    item["fetch_status"] = "FRESH"
+                    fresh_result.append(item)
                 else: errors.append({"symbol":s,"error":"No valid OHLCV"})
             except Exception as e: errors.append({"symbol":s,"error":str(e)[:160]})
             if i+1 < len(batch): time.sleep(DELAY)
     nxt = (off+len(requested)) % len(symbols)
-    statefile.write_text(json.dumps({"offset":nxt,"universe":len(symbols),"last_full_scan_at":datetime.now(timezone.utc).isoformat()},indent=2))
+    last_full = state.get("last_full_scan_at")
+    if nxt < off:
+        last_full = datetime.now(timezone.utc).isoformat()
+    statefile.write_text(json.dumps({"offset":nxt,"universe":len(symbols),
+                                     "last_full_scan_at":last_full},indent=2))
+    combined = dict(cached)
+    combined.update({x["symbol"]: x for x in fresh_result})
+    result = list(combined.values())
     data = {
         "source":"StockChartBD public API","generated_at":datetime.now(timezone.utc).isoformat(),
         "universe_count":len(symbols),"requested_this_run":len(requested),
+        "fresh_history_count":len(fresh_result),
+        "fresh_coverage_percent":round(100*len(fresh_result)/len(symbols),1),
         "batches_completed":total_batches,"batch_size":MAX,
         "valid_history_count":len(result),"coverage_percent":round(100*len(result)/len(symbols),1),
+        "cache_policy":"Previous valid history retained until refreshed; each symbol has fetched_at timestamp",
         "errors":errors,"results":sorted(result,key=lambda x:x.get("score") if x.get("score") is not None else -1,reverse=True),
         "data_limitations":{
             "dsex_regime":"UNAVAILABLE: separate verified DSEX index history feed not configured",
@@ -347,7 +372,8 @@ def main():
     }
     (OUT/"scan.json").write_text(json.dumps(data,separators=(",",":")))
     print(json.dumps({k:v for k,v in data.items() if k!="results"},indent=2))
-    if not result: raise RuntimeError("No valid OHLCV returned; no signals published")
+    if not fresh_result:
+        raise RuntimeError("No fresh OHLCV fetched in this run; previous published cache was not advanced")
 
 if __name__ == "__main__":
     main()
