@@ -23,6 +23,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: Validate scanner syntax
+        run: python -m py_compile scripts/scan.py
       - name: Fetch rotating batch
         env:
           MAX_SYMBOLS_PER_RUN: "90"
