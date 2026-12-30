@@ -197,6 +197,8 @@ def analyze(a):
     breakout = last["close"] > resistance
     breakdown = last["close"] < support
     prev_close = a[-2]["close"]
+    prev_volume = a[-2]["volume"]
+    volume_vs_previous = last["volume"]/prev_volume if prev_volume > 0 else None
     change_pct = (last["close"]-prev_close)/prev_close*100 if prev_close else None
     sma20, sma50 = e20[-1], e50[-1]
     macd_cross = False
@@ -273,7 +275,7 @@ def analyze(a):
     signal = "CONFIRMED BUY" if all(checks) else "WATCH" if early else "AVOID"
     return {
         "signal":signal,"score":score,"score_definition":"14-rule technical pass percentage; not probability",
-        "close":last["close"],"change_pct":change_pct,"screener_signal":screener_signal,"screener_score":screener_score,"sector":None,"events":events,"upper_bb":upper_bb,"macd_bull_cross":macd_cross,"volume_spike":volume_spike,"sma20":sma20,"sma50":sma50,"rsi":rd,"weekly_rsi":rw,"mfi":md,"weekly_mfi":mw,
+        "close":last["close"],"change_pct":change_pct,"volume_vs_previous":volume_vs_previous,"screener_signal":screener_signal,"screener_score":screener_score,"sector":None,"events":events,"upper_bb":upper_bb,"macd_bull_cross":macd_cross,"volume_spike":volume_spike,"sma20":sma20,"sma50":sma50,"rsi":rd,"weekly_rsi":rw,"mfi":md,"weekly_mfi":mw,
         "ema20":e20[-1],"ema50":e50[-1],"ema200":e200[-1],"weekly_ema20":we20[-1],
         "weekly_ema50":we50[-1],"macd_hist":mh,"weekly_macd_hist":wmh,"rvol":rv,
         "obv":obv[-1],"obv_rising":obv_rising,"cmf":cmf,"adl":adl[-1],
